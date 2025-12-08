@@ -1,5 +1,6 @@
 import numpy as np 
 
+import pandas as pd 
 
 class KNN : 
     def __init__(self, k, metric='euclidean', p=3) :
@@ -21,16 +22,27 @@ class KNN :
         self.y_train = np.array(y) if hasattr(y, '__iter__') else y
     
     def predict(self, X) : 
-        predictions = [self._predict(x) for x in X]
-        return np.array(predictions)
-        
-    def _predict(self, x) :
-        # hitung jarak 
-        distances = [self.euclidean_distance(x, x_train) for x_train in self.X_train]
-        k_indices = np.argsort(distances)[:self.k]        
-        # k terdekat
-        k_nearest_labels = [self.y_train[i] for i in k_indices]
-        most_common = np.bincount(k_nearest_labels).argmax()
-        return most_common
+        # Vectorized Euclidean distance calculation
+        # Calculate distances between all test samples and all train samples at once
+
+        y_pred = []
+        for x in X:
+            # Vectorized distance to all training samples
+            distances = np.linalg.norm(self.X_train - x, axis=1)
+            
+            # Get indices of k nearest neighbors
+            k_indices = np.argsort(distances)[:self.k]
+            
+            # Get labels of k nearest neighbors
+            k_nearest_labels = self.y_train.iloc[k_indices] if isinstance(self.y_train, pd.Series) else self.y_train[k_indices]
+            
+            # Vote
+            if isinstance(k_nearest_labels, pd.Series):
+                 most_common = k_nearest_labels.mode()[0]
+            else:
+                 most_common = np.bincount(k_nearest_labels).argmax()
+            y_pred.append(most_common)
+            
+        return np.array(y_pred)
     
     

@@ -38,59 +38,200 @@ class DecisionTreeCART:
     def _split(self, X, y):
         best_feat, best_thresh = None, None
         best_cost = np.inf 
-
+        
         best_nan_go_left = True
         best_is_cat = False
 
-        parent_cost = self._cost(y)
         n_samples, n_features = X.shape
-
+        parent_cost = self._cost(y)
+        
+        if self.regression:
+            pass
+        else:
+             unique_classes, y_encoded = np.unique(y, return_inverse=True)
+             n_classes = len(unique_classes)
+        
         for feat_idx in range(n_features) :
             X_col = X[:, feat_idx]
-
             is_nan = np.isnan(X_col)
-            if np.sum(~is_nan) == 0: continue
+            
+            if np.all(is_nan): continue
+            
+            X_not_nan = X_col[~is_nan]
+            y_not_nan = y[~is_nan]
 
-            unique_values = np.unique(X_col[~is_nan])
+            unique_values = np.unique(X_not_nan)
             
             is_cat = len(unique_values) < 15 and np.issubdtype(unique_values.dtype, np.integer)
-
-            candidates = []
+            
             if is_cat:
                 candidates = unique_values
+                y_nan = y[is_nan]
+                
+                for thresh in candidates:
+                     is_eq = (X_not_nan == thresh)
+                     y_eq = y_not_nan[is_eq]
+                     y_neq = y_not_nan[~is_eq]
+                     
+                     if len(y_eq) == 0 or len(y_neq) == 0: continue
+                     
+                     nan_directions = [True, False] if np.any(is_nan) else [True]
+                     for nan_go_left in nan_directions:
+                        if nan_go_left:
+                            y_left = np.concatenate([y_eq, y_nan])
+                            y_right = y_neq
+                        else:
+                            y_left = y_eq
+                            y_right = np.concatenate([y_neq, y_nan])
+                            
+                        n = len(y)
+                        curr_cost = (len(y_left)/n) * self._cost(y_left) + \
+                                    (len(y_right)/n) * self._cost(y_right)
+                        
+                        if curr_cost < best_cost:
+                            best_cost = curr_cost
+                            best_feat = feat_idx
+                            best_thresh = thresh
+                            best_nan_go_left = nan_go_left
+                            best_is_cat = True
             else:
-                candidates = (unique_values[:-1] + unique_values[1:]) / 2
+                 # Continuous split optimization
+                sort_idx = np.argsort(X_not_nan)
+                X_sorted = X_not_nan[sort_idx]
+                
+                # Filter valid splits
+                valid_split_mask = np.concatenate([X_sorted[:-1] != X_sorted[1:], [False]])
+                if not np.any(valid_split_mask): continue
+                
+                thresholds = X_sorted[valid_split_mask]
+                
+                # NaNs
+                y_nan = y[is_nan]
+                n_nan = len(y_nan)
 
-            for thresh in candidates:
-                nan_directions = [True, False]
-                for nan_go_left in nan_directions:
-                    if is_cat:
-                        base_left = (X_col == thresh)
+                if self.regression:
+                    y_sorted = y_not_nan[sort_idx]
+                    
+                    # Compute cumsums
+                    # sum(y), sum(y^2), n
+                    y_cumsum = np.cumsum(y_sorted)
+                    y2_cumsum = np.cumsum(y_sorted ** 2)
+                    n_cumsum = np.arange(1, len(y_sorted) + 1)
+                    
+                    y_total = y_cumsum[-1]
+                    y2_total = y2_cumsum[-1]
+                    n_total = n_cumsum[-1]
+                    
+                    # Arrays for split points
+                    # Left
+                    sum_l = y_cumsum[valid_split_mask]
+                    sum2_l = y2_cumsum[valid_split_mask]
+                    n_l = n_cumsum[valid_split_mask]
+                    
+                    # Right
+                    sum_r = y_total - sum_l
+                    sum2_r = y2_total - sum2_l
+                    n_r = n_total - n_l
+                    
+                    # Nan stats
+                    if n_nan > 0:
+                        sum_nan = np.sum(y_nan)
+                        sum2_nan = np.sum(y_nan**2)
                     else:
-                        base_left = (X_col <= thresh)
+                        sum_nan = 0
+                        sum2_nan = 0
+                    
+                    cand_costs = []
+                    cand_nan_dirs = []
+                    
+                    for nan_go_left in [True, False]:
+                        if nan_go_left:
+                            sl = sum_l + sum_nan
+                            s2l = sum2_l + sum2_nan
+                            nl = n_l + n_nan
+                            
+                            sr = sum_r
+                            s2r = sum2_r
+                            nr = n_r
+                        else:
+                            sl = sum_l
+                            s2l = sum2_l
+                            nl = n_l
+                            
+                            sr = sum_r + sum_nan
+                            s2r = sum2_r + sum2_nan
+                            nr = n_r + n_nan
+                        sse_l = s2l - (sl**2)/nl
+                        sse_r = s2r - (sr**2)/nr
+                        total_sse = sse_l + sse_r
+                        curr_cost = total_sse / n_samples
+                        
+                        cand_costs.append(curr_cost)
+                        cand_nan_dirs.append(np.full(curr_cost.shape, nan_go_left))
 
-                    if nan_go_left:
-                        left_mask = base_left | is_nan
+                else:
+                    y_sorted_enc = np.unique(y, return_inverse=True)[1][~is_nan][sort_idx]
+                    
+                    # One hot
+                    y_onehot = np.eye(n_classes)[y_sorted_enc]
+                    
+                    # Cumsum counts
+                    left_cnts = np.cumsum(y_onehot, axis=0) # (N, k)
+                    total_cnts = left_cnts[-1]
+                    right_cnts = total_cnts - left_cnts
+                    
+                    # Filter
+                    left_cnts = left_cnts[valid_split_mask]
+                    right_cnts = right_cnts[valid_split_mask]
+                    
+                    n_l = np.sum(left_cnts, axis=1)
+                    n_r = np.sum(right_cnts, axis=1)
+                    
+                    # Nan counts
+                    if n_nan > 0:
+                         nan_cnts = np.bincount(np.unique(y, return_inverse=True)[1][is_nan], minlength=n_classes)
                     else:
-                        left_mask = base_left & (~is_nan)
+                         nan_cnts = np.zeros(n_classes)
+                         
+                    cand_costs = []
+                    cand_nan_dirs = []
+                    
+                    for nan_go_left in [True, False]:
+                        if nan_go_left:
+                            lc = left_cnts + nan_cnts
+                            rc = right_cnts
+                            nl = n_l + n_nan
+                            nr = n_r
+                        else:
+                            lc = left_cnts
+                            rc = right_cnts + nan_cnts
+                            nl = n_l
+                            nr = n_r + n_nan
+                            
+                        sum_sq_l = np.sum(lc**2, axis=1)
+                        sum_sq_r = np.sum(rc**2, axis=1)
 
-
-                    right_mask = ~left_mask
-
-                    y_left, y_right = y[left_mask], y[right_mask]
-
-                    if len(y_left) == 0 or len(y_right) == 0: continue
-
-                    n = len(y)
-                    curr_cost = (len(y_left)/n) * self._cost(y_left) + \
-                                (len(y_right)/n) * self._cost(y_right)
-
-                    if curr_cost < best_cost:
-                        best_cost = curr_cost
-                        best_feat = feat_idx
-                        best_thresh = thresh
-                        best_nan_go_left = nan_go_left
-                        best_is_cat = is_cat
+                        term_l = sum_sq_l / nl
+                        term_r = sum_sq_r / nr
+                        curr_cost = 1 - (term_l + term_r) / n_samples
+                        
+                        cand_costs.append(curr_cost)
+                        cand_nan_dirs.append(np.full(curr_cost.shape, nan_go_left))
+                
+                # Compare candidates
+                cand_costs = np.concatenate(cand_costs)
+                cand_nan_dirs = np.concatenate(cand_nan_dirs)
+                cand_thresholds = np.concatenate([thresholds, thresholds])
+                
+                best_idx = np.argmin(cand_costs)
+                curr_best_cost = cand_costs[best_idx]
+                
+                if curr_best_cost < best_cost:
+                    best_cost = curr_best_cost
+                    best_feat = feat_idx
+                    best_thresh = cand_thresholds[best_idx]
+                    best_nan_go_left = cand_nan_dirs[best_idx]
+                    best_is_cat = False
 
         if best_feat is None:
              return None, None, False, True
