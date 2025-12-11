@@ -66,6 +66,10 @@ class LogisticRegression:
                 dw = (1/current_m) * np.dot(X_batch.T, weighted_error) + (self.lambda_param / current_m) * self.weights
                 db = (1/current_m) * np.sum(weighted_error)
 
+                if np.isnan(dw).any():
+                    if self.verbose: print("Warning: Gradient exploded (NaN). Stopping training.")
+                    break
+                
                 # Update Parameter
                 self.weights -= self.lr * dw
                 self.bias -= self.lr * db

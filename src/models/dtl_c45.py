@@ -33,10 +33,21 @@ class DecisionTreeC45:
         probs = counts / total_w
         return -np.sum(probs * np.log2(probs + 1e-9))
 
-    def _get_prediction(self, y):
-        values, counts = np.unique(y, return_counts=True)
-        if len(values) == 0: return None
-        return values[np.argmax(counts)]
+    def _get_prediction(self, y, w):
+        if len(y) == 0: return None
+        
+        # Opsi 1: Jika y adalah integer positif (hasil LabelEncoder), gunakan bincount (Cepat)
+        if np.issubdtype(y.dtype, np.integer) and np.min(y) >= 0:
+            # np.bincount menjumlahkan weights berdasarkan indeks (nilai y)
+            counts = np.bincount(y, weights=w)
+            return np.argmax(counts)
+        
+        # Opsi 2: General purpose (untuk string/float atau label negatif)
+        else:
+            classes = np.unique(y)
+            # Hitung total bobot untuk setiap kelas
+            weighted_counts = np.array([np.sum(w[y == c]) for c in classes])
+            return classes[np.argmax(weighted_counts)]
 
     def _split_info(self, n_left, n_right):
         n = n_left + n_right
@@ -231,44 +242,89 @@ class DecisionTreeC45:
         
         return best_feat, best_thresh, best_is_cat, best_nan_go_left
 
-    def _grow(self, X, y, w, depth=0):
-        n_samples, n_feats = X.shape
-        n_labels = len(np.unique(y))
+    # def _grow(self, X, y, w, depth=0):
+    #     n_samples, n_feats = X.shape
+    #     n_labels = len(np.unique(y))
     
-        if (depth >= self.max_depth or n_labels == 1 or n_samples < self.min_samples):
-            return Node(value=self._get_prediction(y))
+    #     if (depth >= self.max_depth or n_labels == 1 or n_samples < self.min_samples):
+    #         return Node(value=self._get_prediction(y))
 
-        feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
+    #     feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
 
-        if feat_idx is None:
-            return Node(value=self._get_prediction(y))
+    #     if feat_idx is None:
+    #         return Node(value=self._get_prediction(y))
 
-        X_col = X[:, feat_idx]
-        is_nan = np.isnan(X_col)
+    #     X_col = X[:, feat_idx]
+    #     is_nan = np.isnan(X_col)
 
-        if best_is_cat: 
-            base_left = (X_col == thresh)
-        else : 
-            base_left = (X_col <= thresh)
+    #     if best_is_cat: 
+    #         base_left = (X_col == thresh)
+    #     else : 
+    #         base_left = (X_col <= thresh)
 
-        if nan_go_left :
-            left_mask = base_left | is_nan
-        else :
-            left_mask = base_left & (~is_nan)
+    #     if nan_go_left :
+    #         left_mask = base_left | is_nan
+    #     else :
+    #         left_mask = base_left & (~is_nan)
 
-        if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
-            return Node(value=self._get_prediction(y))
+    #     if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
+    #         return Node(value=self._get_prediction(y))
 
-        left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
-        right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
+    #     left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
+    #     right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
 
-        return Node(feat_idx, thresh, left_node, right_node, value=self._get_prediction(y), is_cat=best_is_cat, nan_go_left=nan_go_left)
+    #     return Node(feat_idx, thresh, left_node, right_node, value=self._get_prediction(y), is_cat=best_is_cat, nan_go_left=nan_go_left)
+
+    def _grow(self, X, y, w, depth=0):
+            n_samples, n_feats = X.shape
+            n_labels = len(np.unique(y))
+        
+            # UPDATE 1: Pass 'w' ke _get_prediction di base case
+            if ((self.max_depth is not None and depth >= self.max_depth) or n_labels == 1 or n_samples < self.min_samples):
+                return Node(value=self._get_prediction(y, w))
+
+            feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
+
+            # UPDATE 2: Pass 'w' ke _get_prediction jika split gagal
+            if feat_idx is None:
+                return Node(value=self._get_prediction(y, w))
+
+            X_col = X[:, feat_idx]
+            is_nan = np.isnan(X_col)
+
+            if best_is_cat: 
+                base_left = (X_col == thresh)
+            else : 
+                base_left = (X_col <= thresh)
+
+            if nan_go_left :
+                left_mask = base_left | is_nan
+            else :
+                left_mask = base_left & (~is_nan)
+
+            # UPDATE 3: Pass 'w' ke _get_prediction saat split tidak valid (kosong salah satu sisi)
+            if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
+                return Node(value=self._get_prediction(y, w))
+
+            left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
+            right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
+
+            # UPDATE 4: Pass 'w' ke _get_prediction untuk node saat ini (opsional, tapi good practice)
+            return Node(feat_idx, thresh, left_node, right_node, 
+                        value=self._get_prediction(y, w), # <--- Disini
+                        is_cat=best_is_cat, nan_go_left=nan_go_left)
 
     def fit(self, X, y):
         X_np = X.values if isinstance(X, pd.DataFrame) else X
         y_np = y.values if isinstance(y, pd.Series) else y
         
-        if self.class_weight : 
+        if self.class_weight == 'balanced':
+            unique_classes, y_counts = np.unique(y_np, return_counts=True)
+            n_samples = len(y_np)
+            n_classes = len(unique_classes)
+            class_weight_dict = {cls: n_samples / (n_classes * count) for cls, count in zip(unique_classes, y_counts)}
+            self.sample_weight = np.array([class_weight_dict[y_i] for y_i in y_np])
+        elif self.class_weight : 
             self.sample_weight = np.array([self.class_weight.get(y_i, 1) for y_i in y_np])
         else :
             self.sample_weight = np.ones(len(y_np))
