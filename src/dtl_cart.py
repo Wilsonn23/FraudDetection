@@ -37,12 +37,24 @@ class DecisionTreeCART:
             probs = counts / total_weight
             return 1 - np.sum(probs ** 2)
 
-    def _get_prediction(self, y):
+    def _get_prediction(self, y, w=None):
         if len(y) == 0: return 0
         if self.regression:
-            return np.mean(y)
-        values, counts = np.unique(y, return_counts=True)
-        return values[np.argmax(counts)]
+            return np.average(y, weights=w)
+        
+        # Weighted Voting Logic
+        if w is None:
+            w = np.ones(len(y))
+        
+        # Jika y integer (hasil label encoder), pakai bincount lebih cepat
+        if np.issubdtype(y.dtype, np.integer) and np.min(y) >= 0:
+             counts = np.bincount(y, weights=w)
+             return np.argmax(counts)
+        else:
+            # Fallback untuk tipe data lain
+            unique_classes = np.unique(y)
+            class_weights = {cls: np.sum(w[y == cls]) for cls in unique_classes}
+            return max(class_weights, key=class_weights.get)
 
     def _split(self, X, y, w):
         best_feat, best_thresh = None, None
@@ -93,7 +105,6 @@ class DecisionTreeCART:
                      nan_directions = [True, False] if np.any(is_nan) else [True]
                      for nan_go_left in nan_directions:
                         if nan_go_left:
-                            # y_left = np.concatenate([y_eq, y_nan])
                             w_left = np.concatenate([w_eq, w_nan])
                             y_left = np.concatenate([y_eq, y_nan])
                             
@@ -135,9 +146,8 @@ class DecisionTreeCART:
 
                 if self.regression:
                     y_sorted = y_not_nan[sort_idx]
-                    
+                
                     # Compute weighted cumsums
-                    # We need: sum(w*y), sum(w*y^2), sum(w)
                     y_w = y_sorted * w_sorted
                     y2_w = (y_sorted ** 2) * w_sorted
                     
@@ -292,17 +302,23 @@ class DecisionTreeCART:
 
     def _grow(self, X, y, w, depth=0):
         n_samples, n_feats = X.shape
-        if len(y) == 0: return Node(value=0) 
+        # Base case jika y kosong
+        if len(y) == 0: 
+            return Node(value=0) 
         
         n_labels = len(np.unique(y))
     
-        if (depth >= self.max_depth or n_labels == 1 or n_samples < self.min_samples):
-            return Node(value=self._get_prediction(y))
+        # Cek max_depth (Ini sudah benar Anda perbaiki)
+        if ((self.max_depth is not None and depth >= self.max_depth) or n_labels == 1 or n_samples < self.min_samples):
+            # PERBAIKAN 1: Masukkan 'w' agar voting menggunakan bobot
+            return Node(value=self._get_prediction(y, w)) 
 
         feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
 
+        # Jika tidak ada split yang valid
         if feat_idx is None:
-            return Node(value=self._get_prediction(y))
+            # PERBAIKAN 2: Masukkan 'w'
+            return Node(value=self._get_prediction(y, w))
 
         X_col = X[:, feat_idx]
         is_nan = np.isnan(X_col)
@@ -317,14 +333,20 @@ class DecisionTreeCART:
         else :
             left_mask = base_left & (~is_nan)
 
+        # Jika salah satu sisi kosong
         if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
-            return Node(value=self._get_prediction(y))
+            # PERBAIKAN 3: Masukkan 'w'
+            return Node(value=self._get_prediction(y, w))
 
+        # Rekursif (ini sudah benar, w dipotong sesuai mask)
         left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
         right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
 
-        return Node(feat_idx, thresh, left_node, right_node, value=self._get_prediction(y), is_cat=best_is_cat, nan_go_left=nan_go_left)
-    
+        # PERBAIKAN 4: Node internal juga perlu nilai value yang berbobot (opsional tapi disarankan)
+        return Node(feat_idx, thresh, left_node, right_node, 
+                    value=self._get_prediction(y, w), # <--- PERBAIKAN
+                    is_cat=best_is_cat, nan_go_left=nan_go_left)
+                    
     def _prune(self, node, X, y, w):
         if node.left is None: return node
 
@@ -364,7 +386,13 @@ class DecisionTreeCART:
         X_np = X.values if isinstance(X, pd.DataFrame) else X
         y_np = y.values if isinstance(y, pd.Series) else y
         
-        if self.class_weight : 
+        if self.class_weight == 'balanced':
+            unique_classes, y_counts = np.unique(y_np, return_counts=True)
+            n_samples = len(y_np)
+            n_classes = len(unique_classes)
+            class_weight_dict = {cls: n_samples / (n_classes * count) for cls, count in zip(unique_classes, y_counts)}
+            self.sample_weight = np.array([class_weight_dict[y_i] for y_i in y_np])
+        elif self.class_weight : 
             self.sample_weight = np.array([self.class_weight.get(y_i, 1) for y_i in y_np])
         else :
             self.sample_weight = np.ones(len(y_np))
