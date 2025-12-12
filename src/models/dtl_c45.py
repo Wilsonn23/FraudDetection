@@ -2,14 +2,14 @@ import numpy as np
 import pandas as pd
 
 class Node:
-    def __init__(self, feature=None, threshold=None, left=None, right=None, value=None, is_cat=False, nan_go_left=True):
+    def __init__(self, feature=None, threshold=None, left=None, right=None, value=None, is_cat=False, prob_left=1.0):
         self.feature = feature
         self.threshold = threshold
         self.left = left
         self.right = right
-        self.value = value
+        self.value = value       
         self.is_cat = is_cat
-        self.nan_go_left = nan_go_left 
+        self.prob_left = prob_left
 
 class DecisionTreeC45:
     def __init__(self, max_depth=100, min_samples=2, min_gain=1e-7, class_weight=None):
@@ -18,36 +18,29 @@ class DecisionTreeC45:
         self.min_gain = min_gain 
         self.root = None
         self.class_weight = class_weight
+        self.classes_ = None # Untuk menyimpan daftar kelas unik
 
     def _entropy(self, y, w):
         total_w = np.sum(w)
         if total_w == 0: return 0
         
-        if np.issubdtype(y.dtype, np.integer):
-             classes, y_idx = np.unique(y, return_inverse=True)
-             counts = np.bincount(y_idx, weights=w)
-        else:
-             classes = np.unique(y)
-             counts = np.array([np.sum(w[y == c]) for c in classes])
+        # Menggunakan np.unique untuk general case (aman untuk float weights)
+        classes = np.unique(y)
+        counts = np.array([np.sum(w[y == c]) for c in classes])
              
         probs = counts / total_w
         return -np.sum(probs * np.log2(probs + 1e-9))
 
-    def _get_prediction(self, y, w):
-        if len(y) == 0: return None
+    def _get_class_probabilities(self, y, w):
+        # Helper untuk mengembalikan dictionary probabilitas {kelas: probabilitas}
+        total_w = np.sum(w)
+        if total_w == 0: return {}
         
-        # Opsi 1: Jika y adalah integer positif (hasil LabelEncoder), gunakan bincount (Cepat)
-        if np.issubdtype(y.dtype, np.integer) and np.min(y) >= 0:
-            # np.bincount menjumlahkan weights berdasarkan indeks (nilai y)
-            counts = np.bincount(y, weights=w)
-            return np.argmax(counts)
-        
-        # Opsi 2: General purpose (untuk string/float atau label negatif)
-        else:
-            classes = np.unique(y)
-            # Hitung total bobot untuk setiap kelas
-            weighted_counts = np.array([np.sum(w[y == c]) for c in classes])
-            return classes[np.argmax(weighted_counts)]
+        probs = {}
+        for cls in self.classes_:
+            weight_cls = np.sum(w[y == cls])
+            probs[cls] = weight_cls / total_w
+        return probs
 
     def _split_info(self, n_left, n_right):
         n = n_left + n_right
@@ -63,12 +56,11 @@ class DecisionTreeC45:
     def _split(self, X, y, w):
         best_feat, best_thresh = None, None
         best_gain_ratio = -1
-        
-        best_nan_go_left = True
         best_is_cat = False
 
-        parent_entropy = self._entropy(y, w)
-        n_samples = np.sum(w)
+        best_prob_left = 0.5 
+        total_w_global = np.sum(w)
+        
         _, n_features = X.shape
 
         for feat_idx in range(n_features) :
@@ -76,79 +68,66 @@ class DecisionTreeC45:
             is_nan = np.isnan(X_col)
             
             if np.all(is_nan): continue
-
-            # Pisahin NaN dan non-NaN
             mask_not_nan = ~is_nan
-            X_not_nan = X_col[mask_not_nan]
-            y_not_nan = y[mask_not_nan]
-            w_not_nan = w[mask_not_nan]
+            X_known = X_col[mask_not_nan]
+            y_known = y[mask_not_nan]
+            w_known = w[mask_not_nan]
             
-            # ini cek untuk kategorikal
-            # angka 15 dianggap jadi heuristic checker untuk categorical value
-            unique_values = np.unique(X_not_nan)
+            total_w_known = np.sum(w_known)
+            if total_w_known == 0: continue
+            parent_entropy = self._entropy(y_known, w_known)
+            fraction_known = total_w_known / total_w_global
+            unique_values = np.unique(X_known)
+            # Heuristic Categorical
             is_cat = len(unique_values) < 15 and np.issubdtype(unique_values.dtype, np.integer)
 
             if is_cat:
                 candidates = unique_values
-                
-                y_nan = y[is_nan]
-                w_nan = w[is_nan]
-                
                 for thresh in candidates:
-                    # Categorical split: == vs !=
-                    is_eq = (X_not_nan == thresh)
+                    is_eq = (X_known == thresh)
                     
-                    y_eq = y_not_nan[is_eq]
-                    w_eq = w_not_nan[is_eq]
-                    y_neq = y_not_nan[~is_eq]
-                    w_neq = w_not_nan[~is_eq]
+                    # Split Known Data
+                    w_left = w_known[is_eq]
+                    y_left = y_known[is_eq]
                     
-                    if len(y_eq) == 0 or len(y_neq) == 0: continue
-                    nan_directions = [True, False] if np.any(is_nan) else [True]
-                    for nan_go_left in nan_directions:
-                        if nan_go_left:
-                            # y_left = np.concatenate([y_eq, y_nan])
-                            w_left = np.concatenate([w_eq, w_nan])
-                            y_left = np.concatenate([y_eq, y_nan]) 
-                            
-                            w_right = w_neq
-                            y_right = y_neq
-                        else:
-                            w_left = w_eq
-                            y_left = y_eq
-                            
-                            w_right = np.concatenate([w_neq, w_nan])
-                            y_right = np.concatenate([y_neq, y_nan])
-                            
-                        sum_w_left = np.sum(w_left)
-                        sum_w_right = np.sum(w_right)
-                        
-                        curr_entropy = (sum_w_left/n_samples) * self._entropy(y_left, w_left) + \
-                                       (sum_w_right/n_samples) * self._entropy(y_right, w_right)
-                        
-                        info_gain = parent_entropy - curr_entropy
-                        split_info = self._split_info(sum_w_left, sum_w_right)
-                        
-                        gain_ratio = 0 if split_info == 0 else info_gain / split_info
-                        
-                        if gain_ratio > best_gain_ratio:
-                            best_gain_ratio = gain_ratio
-                            best_feat = feat_idx
-                            best_thresh = thresh
-                            best_nan_go_left = nan_go_left
-                            best_is_cat = True
+                    w_right = w_known[~is_eq]
+                    y_right = y_known[~is_eq]
+                    
+                    if len(y_left) == 0 or len(y_right) == 0: continue
+
+                    sum_w_left = np.sum(w_left)
+                    sum_w_right = np.sum(w_right)
+                    
+                    # Hitung Entropy Anak
+                    curr_entropy = (sum_w_left/total_w_known) * self._entropy(y_left, w_left) + \
+                                   (sum_w_right/total_w_known) * self._entropy(y_right, w_right)
+                    
+                    # Calculate Gain & Apply Penalty Fraction
+                    info_gain = fraction_known * (parent_entropy - curr_entropy)
+                    
+                    split_info = self._split_info(sum_w_left, sum_w_right)
+                    gain_ratio = 0 if split_info == 0 else info_gain / split_info
+                    
+                    if gain_ratio > best_gain_ratio:
+                        best_gain_ratio = gain_ratio
+                        best_feat = feat_idx
+                        best_thresh = thresh
+                        best_is_cat = True
+                        best_prob_left = sum_w_left / total_w_known
 
             else:
-                # Continuous split
-                sort_idx = np.argsort(X_not_nan)
-                X_sorted = X_not_nan[sort_idx]
-                y_sorted = y_not_nan[sort_idx]
-                w_sorted = w_not_nan[sort_idx]
+                sort_idx = np.argsort(X_known)
+                X_sorted = X_known[sort_idx]
+                y_sorted = y_known[sort_idx]
+                w_sorted = w_known[sort_idx]
                 
-                context_classes, y_encoded = np.unique(y, return_inverse=True)
+    
+                context_classes, y_encoded = np.unique(y, return_inverse=True) # Pakai y global agar indeks konsisten
                 n_classes = len(context_classes)
-                y_sorted_enc = y_encoded[mask_not_nan][sort_idx]
-                y_onehot = np.eye(n_classes)[y_sorted_enc]
+                
+                y_known_enc = np.searchsorted(context_classes, y_sorted)
+
+                y_onehot = np.eye(n_classes)[y_known_enc]
                 y_weighted_onehot = y_onehot * w_sorted[:, None]
                 
                 left_cnts = np.cumsum(y_weighted_onehot, axis=0)
@@ -165,158 +144,116 @@ class DecisionTreeC45:
                 
                 left_cnts = left_cnts[valid_split_mask]
                 right_cnts = right_cnts[valid_split_mask]
-                n_left = n_left[valid_split_mask]
-                n_right = n_right[valid_split_mask]
+                n_left_arr = n_left[valid_split_mask]
+                n_right_arr = n_right[valid_split_mask]
                 thresholds = X_sorted[valid_split_mask]
 
-                # Left entropy
-                p_left = left_cnts / n_left[:, None] # (n_splits, n_classes)
+                # Hitung Entropy
+                p_left = left_cnts / n_left_arr[:, None]
                 ent_left = -np.sum(p_left * np.log2(p_left + 1e-9), axis=1)
                 
-                # Right entropy
-                p_right = right_cnts / n_right[:, None]
+                p_right = right_cnts / n_right_arr[:, None]
                 ent_right = -np.sum(p_right * np.log2(p_right + 1e-9), axis=1)
                 
-                n_nan = np.sum(w[is_nan]) if np.any(is_nan) else 0
+                curr_ent = (n_left_arr / total_w_known) * ent_left + (n_right_arr / total_w_known) * ent_right
                 
-                if n_nan > 0:
-                    # weighted nan counts
-                    nan_indices = y_encoded[is_nan]
-                    nan_weights = w[is_nan]
-                    nan_counts_enc = np.bincount(nan_indices, weights=nan_weights, minlength=n_classes)
-                else:
-                    nan_counts_enc = np.zeros(n_classes)
+                # Vectorized Gain & Penalty
+                info_gain = fraction_known * (parent_entropy - curr_ent)
                 
-                cand_gain_ratios = []
-                cand_nan_dirs = []
+                # Vectorized Split Info
+                p_l_split = n_left_arr / total_w_known
+                p_r_split = n_right_arr / total_w_known
+                split_info = - (p_l_split * np.log2(p_l_split + 1e-9) + p_r_split * np.log2(p_r_split + 1e-9))
                 
-                for nan_go_left in [True, False]:
-                    if nan_go_left:
-                        l_c = left_cnts + nan_counts_enc
-                        r_c = right_cnts
-                        n_l = n_left + n_nan
-                        n_r = n_right
-                    else:
-                        l_c = left_cnts
-                        r_c = right_cnts + nan_counts_enc
-                        n_l = n_left
-                        n_r = n_right + n_nan
-                        
-                    p_l = l_c / n_l[:, None]
-                    e_l = -np.sum(p_l * np.log2(p_l + 1e-9), axis=1)
-                    
-                    p_r = r_c / n_r[:, None]
-                    e_r = -np.sum(p_r * np.log2(p_r + 1e-9), axis=1)
-                    
-                    curr_ent = (n_l / n_samples) * e_l + (n_r / n_samples) * e_r
-                    info_gain = parent_entropy - curr_ent
-                    
-                    # Split Info
-                    p_l_split = n_l / n_samples
-                    p_r_split = n_r / n_samples
-                    split_info = - (p_l_split * np.log2(p_l_split + 1e-9) + p_r_split * np.log2(p_r_split + 1e-9))
-                    
-                    with np.errstate(divide='ignore', invalid='ignore'):
-                        gr = info_gain / split_info
-                        gr = np.nan_to_num(gr)
-                    
-                    cand_gain_ratios.append(gr)
-                    cand_nan_dirs.append(np.full(gr.shape, nan_go_left))
-
-                cand_gain_ratios = np.concatenate(cand_gain_ratios)
-                cand_nan_dirs = np.concatenate(cand_nan_dirs)
-                cand_thresholds = np.concatenate([thresholds, thresholds])
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    gr_arr = info_gain / split_info
+                    gr_arr = np.nan_to_num(gr_arr)
                 
-                best_idx = np.argmax(cand_gain_ratios)
-                curr_best_gr = cand_gain_ratios[best_idx]
+                best_idx_local = np.argmax(gr_arr)
+                curr_best_gr = gr_arr[best_idx_local]
                 
                 if curr_best_gr > best_gain_ratio:
                     best_gain_ratio = curr_best_gr
                     best_feat = feat_idx
-                    best_thresh = cand_thresholds[best_idx]
-                    best_nan_go_left = cand_nan_dirs[best_idx]
+                    best_thresh = thresholds[best_idx_local]
                     best_is_cat = False
-        
+                    best_prob_left = n_left_arr[best_idx_local] / total_w_known
+
         if best_gain_ratio < self.min_gain:
-            return None, None, False, True 
+            return None, None, False, 0.5
         
-        return best_feat, best_thresh, best_is_cat, best_nan_go_left
-
-    # def _grow(self, X, y, w, depth=0):
-    #     n_samples, n_feats = X.shape
-    #     n_labels = len(np.unique(y))
-    
-    #     if (depth >= self.max_depth or n_labels == 1 or n_samples < self.min_samples):
-    #         return Node(value=self._get_prediction(y))
-
-    #     feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
-
-    #     if feat_idx is None:
-    #         return Node(value=self._get_prediction(y))
-
-    #     X_col = X[:, feat_idx]
-    #     is_nan = np.isnan(X_col)
-
-    #     if best_is_cat: 
-    #         base_left = (X_col == thresh)
-    #     else : 
-    #         base_left = (X_col <= thresh)
-
-    #     if nan_go_left :
-    #         left_mask = base_left | is_nan
-    #     else :
-    #         left_mask = base_left & (~is_nan)
-
-    #     if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
-    #         return Node(value=self._get_prediction(y))
-
-    #     left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
-    #     right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
-
-    #     return Node(feat_idx, thresh, left_node, right_node, value=self._get_prediction(y), is_cat=best_is_cat, nan_go_left=nan_go_left)
+        return best_feat, best_thresh, best_is_cat, best_prob_left
 
     def _grow(self, X, y, w, depth=0):
-            n_samples, n_feats = X.shape
-            n_labels = len(np.unique(y))
+        n_samples, n_feats = X.shape
+        n_labels = len(np.unique(y))
+    
+        if ((self.max_depth is not None and depth >= self.max_depth) or n_labels == 1 or n_samples < self.min_samples):
+            return Node(value=self._get_class_probabilities(y, w))
+
+        feat_idx, thresh, best_is_cat, prob_left = self._split(X, y, w)
+
+        if feat_idx is None:
+            return Node(value=self._get_class_probabilities(y, w))
+
+        X_col = X[:, feat_idx]
+        is_nan = np.isnan(X_col)
+
+        mask_known = ~is_nan
+        X_known = X[mask_known]
+        y_known = y[mask_known]
+        w_known = w[mask_known]
         
-            # UPDATE 1: Pass 'w' ke _get_prediction di base case
-            if ((self.max_depth is not None and depth >= self.max_depth) or n_labels == 1 or n_samples < self.min_samples):
-                return Node(value=self._get_prediction(y, w))
+        X_col_known = X_known[:, feat_idx]
+        if best_is_cat:
+            left_mask_known = (X_col_known == thresh)
+        else:
+            left_mask_known = (X_col_known <= thresh)
+            
+        X_left_known = X_known[left_mask_known]
+        y_left_known = y_known[left_mask_known]
+        w_left_known = w_known[left_mask_known]
+        
+        X_right_known = X_known[~left_mask_known]
+        y_right_known = y_known[~left_mask_known]
+        w_right_known = w_known[~left_mask_known]
 
-            feat_idx, thresh, best_is_cat, nan_go_left = self._split(X, y, w)
+        if np.any(is_nan):
+            X_nan = X[is_nan]
+            y_nan = y[is_nan]
+            w_nan = w[is_nan]
+            
+            w_nan_left = w_nan * prob_left
+            w_nan_right = w_nan * (1.0 - prob_left)
+            
+            X_left_final = np.concatenate([X_left_known, X_nan], axis=0)
+            y_left_final = np.concatenate([y_left_known, y_nan], axis=0)
+            w_left_final = np.concatenate([w_left_known, w_nan_left], axis=0)
+            
+            X_right_final = np.concatenate([X_right_known, X_nan], axis=0)
+            y_right_final = np.concatenate([y_right_known, y_nan], axis=0)
+            w_right_final = np.concatenate([w_right_known, w_nan_right], axis=0)
+            
+        else:
+            X_left_final, y_left_final, w_left_final = X_left_known, y_left_known, w_left_known
+            X_right_final, y_right_final, w_right_final = X_right_known, y_right_known, w_right_known
+ 
+        if np.sum(w_left_final) == 0 or np.sum(w_right_final) == 0:
+            return Node(value=self._get_class_probabilities(y, w))
 
-            # UPDATE 2: Pass 'w' ke _get_prediction jika split gagal
-            if feat_idx is None:
-                return Node(value=self._get_prediction(y, w))
+        left_node = self._grow(X_left_final, y_left_final, w_left_final, depth + 1)
+        right_node = self._grow(X_right_final, y_right_final, w_right_final, depth + 1)
 
-            X_col = X[:, feat_idx]
-            is_nan = np.isnan(X_col)
-
-            if best_is_cat: 
-                base_left = (X_col == thresh)
-            else : 
-                base_left = (X_col <= thresh)
-
-            if nan_go_left :
-                left_mask = base_left | is_nan
-            else :
-                left_mask = base_left & (~is_nan)
-
-            # UPDATE 3: Pass 'w' ke _get_prediction saat split tidak valid (kosong salah satu sisi)
-            if np.sum(left_mask) == 0 or np.sum(~left_mask) == 0:
-                return Node(value=self._get_prediction(y, w))
-
-            left_node = self._grow(X[left_mask], y[left_mask], w[left_mask], depth + 1)
-            right_node = self._grow(X[~left_mask], y[~left_mask], w[~left_mask], depth + 1)
-
-            # UPDATE 4: Pass 'w' ke _get_prediction untuk node saat ini (opsional, tapi good practice)
-            return Node(feat_idx, thresh, left_node, right_node, 
-                        value=self._get_prediction(y, w), # <--- Disini
-                        is_cat=best_is_cat, nan_go_left=nan_go_left)
+        return Node(feat_idx, thresh, left_node, right_node, 
+                    value=self._get_class_probabilities(y, w),
+                    is_cat=best_is_cat, 
+                    prob_left=prob_left) 
 
     def fit(self, X, y):
         X_np = X.values if isinstance(X, pd.DataFrame) else X
         y_np = y.values if isinstance(y, pd.Series) else y
+        
+        self.classes_ = np.unique(y_np)
         
         if self.class_weight == 'balanced':
             unique_classes, y_counts = np.unique(y_np, return_counts=True)
@@ -327,34 +264,48 @@ class DecisionTreeC45:
         elif self.class_weight : 
             self.sample_weight = np.array([self.class_weight.get(y_i, 1) for y_i in y_np])
         else :
-            self.sample_weight = np.ones(len(y_np))
+            self.sample_weight = np.ones(len(y_np), dtype=float)
 
         self.root = self._grow(X_np, y_np, self.sample_weight)
 
-    def _predict_row(self, row, node):
+    def _predict_proba_row(self, row, node):
         if node.left is None: return node.value
+        
         val = row[node.feature]
-
         is_val_nan = pd.isna(val) if isinstance (val, (float, np.floating)) else False
 
-        if is_val_nan : 
-            if node.nan_go_left:
-                return self._predict_row(row, node.left)
-            else:
-                return self._predict_row(row, node.right)
+        if is_val_nan:
+            left_probs = self._predict_proba_row(row, node.left)
+            right_probs = self._predict_proba_row(row, node.right)
+            
+            combined_probs = {}
+            for cls in self.classes_:
+                p_l = left_probs.get(cls, 0)
+                p_r = right_probs.get(cls, 0)
+                combined_probs[cls] = (node.prob_left * p_l) + ((1.0 - node.prob_left) * p_r)
+            return combined_probs
 
         if node.is_cat: 
             if val == node.threshold:
-                return self._predict_row(row, node.left)
+                return self._predict_proba_row(row, node.left)
             else:
-                return self._predict_row(row, node.right)
-
+                return self._predict_proba_row(row, node.right)
         else :
             if val <= node.threshold:
-                return self._predict_row(row, node.left)
+                return self._predict_proba_row(row, node.left)
             else:
-                return self._predict_row(row, node.right)
+                return self._predict_proba_row(row, node.right)
+
+    def predict_proba(self, X):
+        X_np = X.values if isinstance(X, pd.DataFrame) else X
+        probs_list = [self._predict_proba_row(row, self.root) for row in X_np]
+        prob_matrix = np.zeros((len(X_np), len(self.classes_)))
+        for i, p_dict in enumerate(probs_list):
+            for j, cls in enumerate(self.classes_):
+                prob_matrix[i, j] = p_dict.get(cls, 0.0)
+        return prob_matrix
 
     def predict(self, X):
-        X_np = X.values if isinstance(X, pd.DataFrame) else X
-        return np.array([self._predict_row(row, self.root) for row in X_np])
+        prob_matrix = self.predict_proba(X)
+        idx_max = np.argmax(prob_matrix, axis=1)
+        return self.classes_[idx_max]
