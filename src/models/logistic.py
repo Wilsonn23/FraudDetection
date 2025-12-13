@@ -165,20 +165,20 @@ class LogisticRegression:
             **anim_args,
         )
 
-    def animation(
-        df_train,
-        target,
-        viz_columns=None,
-        sample_cap=4000,         
-        contour_sample_cap=1000,  
-        logistic_kwargs=None,
-        history_weights=None,
-        history_biases=None,
-        history_costs=None,
-        history_weight_index=0,
-        theta_label=None,
-        output_filename='gradient_descent_animation.gif',
-    ):
+def animation(
+    df_train,
+    target,
+    viz_columns=None,
+    sample_cap=4000,         
+    contour_sample_cap=1000,  
+    logistic_kwargs=None,
+    history_weights=None,
+    history_biases=None,
+    history_costs=None,
+    history_weight_index=0,
+    theta_label=None,
+    output_filename='gradient_descent_animation.gif',
+):
 
     mpl.rcParams['animation.embed_limit'] = 60
 
