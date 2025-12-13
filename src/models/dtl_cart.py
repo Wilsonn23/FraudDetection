@@ -429,3 +429,20 @@ class DecisionTreeCART:
     def predict(self, X):
         X_np = X.values if isinstance(X, pd.DataFrame) else X
         return np.array([self._predict_row(row, self.root) for row in X_np])
+    
+    def predict_proba(self, X):
+        """Return probability estimates for classification"""
+        if self.regression:
+            raise ValueError("predict_proba is not available for regression trees")
+        
+        predictions = self.predict(X)
+        n_samples = len(predictions)
+        n_classes = 2  # Binary classification
+        
+        # Create probability matrix
+        proba = np.zeros((n_samples, n_classes))
+
+        for i, pred in enumerate(predictions):
+            proba[i, int(pred)] = 1.0
+        
+        return proba
