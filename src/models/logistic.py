@@ -1,4 +1,7 @@
 import numpy as np
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+from matplotlib import animation as mpl_animation
 
 class LogisticRegression:
     def __init__(
@@ -34,7 +37,7 @@ class LogisticRegression:
         self.bias_history = []
         self.auto_run_animation = auto_run_animation
         self.animation_kwargs = animation_kwargs or {}
-        self.last_animation_html = None
+        self.last_animation_file = None
 
     def sigmoid(self, z):
         z = np.clip(z, -250, 250)
@@ -153,7 +156,7 @@ class LogisticRegression:
         bias_history = np.array(self.bias_history)
         cost_history = np.array(self.cost_history)
 
-        self.last_animation_html = animation(
+        self.last_animation_file = animation(
             df_train,
             target,
             history_weights=weight_history,
@@ -162,23 +165,20 @@ class LogisticRegression:
             **anim_args,
         )
 
-def animation(
-    df_train,
-    target,
-    viz_columns=None,
-    sample_cap=4000,         
-    contour_sample_cap=1000,  
-    logistic_kwargs=None,
-    history_weights=None,
-    history_biases=None,
-    history_costs=None,
-    history_weight_index=0,
-    theta_label=None,
-):
-    import matplotlib as mpl
-    import matplotlib.pyplot as plt
-    from matplotlib import animation as mpl_animation
-    from IPython.display import HTML
+    def animation(
+        df_train,
+        target,
+        viz_columns=None,
+        sample_cap=4000,         
+        contour_sample_cap=1000,  
+        logistic_kwargs=None,
+        history_weights=None,
+        history_biases=None,
+        history_costs=None,
+        history_weight_index=0,
+        theta_label=None,
+        output_filename='gradient_descent_animation.gif',
+    ):
 
     mpl.rcParams['animation.embed_limit'] = 60
 
@@ -300,6 +300,15 @@ def animation(
         return path_line, current_point, text_box
 
     anim = mpl_animation.FuncAnimation(fig, update, init_func=init, frames=num_frames, interval=100, blit=True)
-    plt.close(fig)
     
-    return HTML(anim.to_jshtml())
+    # Save as GIF using PillowWriter
+    try:
+        writer = mpl_animation.PillowWriter(fps=10, bitrate=1800)
+        anim.save(output_filename, writer=writer)
+        plt.close(fig)
+        print(f"✓ Animation saved as '{output_filename}'")
+        return output_filename
+    except Exception as e:
+        plt.close(fig)
+        print(f"⚠ Failed to save GIF: {e}")
+        return None
