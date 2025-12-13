@@ -1,9 +1,13 @@
 # Tugas Besar 2 IF3070 - Dasar Intelegensi Artifisial
 
 Kelompok 27 - Natural Stupidity
+
 Wilson / 18223012
+
 Mochamad Ikhbar Adiwinangun / 18223050
-Darryl Rizki Ramadhan / 18223084
+
+Darryl Rizqi Ramadhan / 18223084
+
 Derick Amadeus Budiono / 18223090
 
 Repository ini berisi implementasi algoritma Machine Learning From Scratch. Proyek ini bertujuan untuk menyelesaikan permasalahan klasifikasi pada dataset deteksi fraud.
