@@ -23,6 +23,8 @@ Repository ini berisi implementasi algoritma Machine Learning From Scratch. Proy
     * `IF3070_Dasar_Intelegensi_Artifisial_27.ipynb` : Notebook utama.
     * `models/` : Berisi implementasi algoritma (`logistic.py`, `knn.py`, `dtl_c45.py`, `dtl_cart.py`).
     * `viz/` : Berisi modul visualisasi (`tree_viz.py`, `LogReg_viz.ipynb`) dan hasil animasi pelatihan model (file `.gif`).
+* `docs/` : Folder berisi laporan.
+    * `IF3070_Dasar_Intelegensi_Artifisial_27.ipynb` : Laporan Tugas Besar.
 
 ### Pembagian Tugas
 
